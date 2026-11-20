@@ -1,0 +1,199 @@
+openapi: 3.1.0
+info:
+  title: Bistro - API de reservas
+  version: 1.0.0
+  description: >-
+    Contrato observable del ciclo de vida de una reserva. La creación devuelve una decisión
+    inmediata y terminal: CONFIRMED (con mesa asignada) o REJECTED (sin mesa), ambos como
+    resultado exitoso. Los errores usan ProblemDetail (RFC 7807) con mensajes en español.
+servers:
+  - url: http://localhost:8080
+    description: Desarrollo local
+paths:
+  /api/v1/reservations:
+    post:
+      summary: Crear una reserva con decisión inmediata
+      operationId: createReservation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReservationRequest'
+            examples:
+              valida:
+                value:
+                  customerName: Ana García
+                  customerEmail: ana@example.com
+                  reservationTime: '2026-12-15T19:30:00'
+                  partySize: 4
+      responses:
+        '201':
+          description: >-
+            Reserva creada. El cuerpo incluye el código y el estado terminal (CONFIRMED o
+            REJECTED); el rechazo por disponibilidad es un resultado de negocio, no un error.
+          headers:
+            Location:
+              description: Ruta de consulta de la reserva creada.
+              schema:
+                type: string
+                example: /api/v1/reservations/7K3M9Q2W8ZP4
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationResponse'
+              examples:
+                confirmada:
+                  value:
+                    reservationCode: 7K3M9Q2W8ZP4
+                    status: CONFIRMED
+                    reservationTime: '2026-12-15T19:30:00'
+                    partySize: 4
+                    assignedTableId: 3
+                rechazada:
+                  value:
+                    reservationCode: B5T1H8N6R4Y2
+                    status: REJECTED
+                    reservationTime: '2026-12-15T19:30:00'
+                    partySize: 12
+                    assignedTableId: null
+        '400':
+          $ref: '#/components/responses/ValidationProblem'
+        '500':
+          $ref: '#/components/responses/InternalProblem'
+  /api/v1/reservations/{reservationCode}:
+    get:
+      summary: Consultar el estado de una reserva por su código
+      operationId: getReservationByCode
+      parameters:
+        - name: reservationCode
+          in: path
+          required: true
+          description: Código público devuelto al crear la reserva.
+          schema:
+            type: string
+            pattern: '^[0-9A-HJKMNP-TV-Z]{12}$'
+          example: 7K3M9Q2W8ZP4
+      responses:
+        '200':
+          description: Estado actual de la reserva (siempre terminal).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationResponse'
+        '404':
+          $ref: '#/components/responses/NotFoundProblem'
+        '500':
+          $ref: '#/components/responses/InternalProblem'
+components:
+  schemas:
+    CreateReservationRequest:
+      type: object
+      required: [customerName, customerEmail, reservationTime, partySize]
+      additionalProperties: false
+      properties:
+        customerName:
+          type: string
+          minLength: 1
+          description: Nombre del cliente; no se devuelve en las respuestas.
+          example: Ana García
+        customerEmail:
+          type: string
+          format: email
+          description: Correo electrónico del cliente; no se devuelve en las respuestas.
+          example: ana@example.com
+        reservationTime:
+          type: string
+          format: date-time
+          description: >-
+            Fecha y hora local de la reserva en formato ISO_LOCAL_DATE_TIME (sin zona).
+            Debe ser futura; el servidor la trunca al minuto para definir la franja.
+          example: '2026-12-15T19:30:00'
+        partySize:
+          type: integer
+          minimum: 1
+          example: 4
+    ReservationResponse:
+      type: object
+      required: [reservationCode, status, reservationTime, partySize, assignedTableId]
+      properties:
+        reservationCode:
+          type: string
+          pattern: '^[0-9A-HJKMNP-TV-Z]{12}$'
+          description: Código público único, seguro para URL.
+          example: 7K3M9Q2W8ZP4
+        status:
+          type: string
+          enum: [CONFIRMED, REJECTED]
+          description: Resultado terminal; PENDING nunca se expone.
+        reservationTime:
+          type: string
+          example: '2026-12-15T19:30:00'
+        partySize:
+          type: integer
+          minimum: 1
+          example: 4
+        assignedTableId:
+          type: [integer, 'null']
+          description: Identificador de la mesa asignada; null si la reserva fue rechazada.
+          example: 3
+    ProblemDetail:
+      type: object
+      required: [type, title, status, detail, instance]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri-reference
+    ValidationProblem:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetail'
+        - type: object
+          required: [errors]
+          properties:
+            errors:
+              type: array
+              description: Un elemento por campo inválido, con mensaje en español.
+              items:
+                type: object
+                required: [field, message]
+                properties:
+                  field:
+                    type: string
+                    example: customerEmail
+                  message:
+                    type: string
+                    example: El correo electrónico debe tener un formato válido.
+  responses:
+    ValidationProblem:
+      description: Datos de entrada ausentes o inválidos; no se crea la reserva.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ValidationProblem'
+    NotFoundProblem:
+      description: No existe una reserva con el código consultado.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://api.bistro.es/problems/no-encontrado
+            title: Reserva no encontrada
+            status: 404
+            detail: "No existe una reserva con el código '7K3M9Q2W8ZP4'."
+            instance: /api/v1/reservations/7K3M9Q2W8ZP4
+    InternalProblem:
+      description: Error inesperado del sistema, sin detalles internos.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
