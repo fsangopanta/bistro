@@ -1,6 +1,7 @@
 package com.bistro.shared.exception;
 
 import com.bistro.reservations.service.ReservationNotFoundException;
+import org.jspecify.annotations.NonNull;
 import org.springframework.http.*;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -19,8 +20,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @Override
     protected ResponseEntity<Object> handleMethodArgumentNotValid(
             MethodArgumentNotValidException ex,
-            HttpHeaders headers,
-            HttpStatusCode status,
+            @NonNull HttpHeaders headers,
+            @NonNull HttpStatusCode status,
             WebRequest request) {
 
         List<Map<String, String>> errors = ex.getBindingResult().getFieldErrors().stream()
