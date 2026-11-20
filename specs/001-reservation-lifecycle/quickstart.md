@@ -1,100 +1,125 @@
-# Quickstart: validación del ciclo de vida de una reserva
+# Quickstart: Ciclo de Vida de una Reserva
 
-**Feature**: [spec.md](./spec.md) | **Contrato**: [reservations-api.md](./contracts/reservations-api.md) / [openapi.yaml](./contracts/openapi.yaml) | **Modelo**: [data-model.md](./data-model.md)
+## Prerequisites
 
-Guía ejecutable para verificar la feature de extremo a extremo tras la fase de implementación. No incluye código de implementación: las decisiones están en [research.md](./research.md) y el desglose de trabajo pertenece a `tasks.md`.
+- JDK 21
+- Maven 3.9+
+- (Optional) Docker + Docker Compose for PostgreSQL 16 profile
 
-## Prerrequisitos
-
-- JDK 25 (LTS).
-- Maven wrapper incluido en el repositorio (`./mvnw`); no requiere Maven instalado.
-- Docker en ejecución solo para la prueba de concurrencia con Testcontainers (`./mvnw verify`).
-- `curl` (y opcionalmente `jq`) para las llamadas HTTP de ejemplo.
-- Puerto 8080 libre.
-
-> Las fechas de los ejemplos son futuras respecto a la creación de esta guía (2026-11-20). Si se ejecuta más adelante, sustituir `2026-12-15T19:30:00` por una fecha y hora futuras.
-
-## 1. Arrancar la aplicación
+## Run the Application (dev profile)
 
 ```bash
-./mvnw spring-boot:run
+mvn spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 
-El perfil por defecto usa H2 en memoria con modo PostgreSQL y carga mesas semilla (capacidades 2, 4 y 8). Esperar el mensaje `Started BistroApplication`. La documentación del contrato está en `contracts/`.
+The dev profile starts the application on H2 in-memory database with pre-loaded sample tables (capacities 2, 4, 6, 8).
 
-## 2. Ejecutar la batería de pruebas
+## Run Tests
 
 ```bash
-./mvnw test     # unitarias, capa web y persistencia H2
-./mvnw verify   # añade la prueba de doble asignación con Testcontainers (requiere Docker)
+mvn test
 ```
 
-Criterios de éxito: todos los tests pasan; la prueba de concurrencia confirma que, para una misma franja y mesa, exactamente una solicitud obtiene `CONFIRMED` y las demás `REJECTED` (SC-004).
+## Validation Scenarios
 
-## 3. Crear una reserva confirmada
+### S1 — Create a reservation that gets CONFIRMED
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/reservations \
+curl -X POST http://localhost:8080/api/v1/reservations \
   -H 'Content-Type: application/json' \
-  -d '{"customerName":"Ana García","customerEmail":"ana@example.com","reservationTime":"2026-12-15T19:30:00","partySize":4}'
+  -d '{
+    "customerName": "Ana García",
+    "customerEmail": "ana@example.com",
+    "reservationTime": "2026-08-20T19:30:00",
+    "partySize": 4
+  }'
 ```
 
-**Esperado**: `201 Created`, cabecera `Location: /api/v1/reservations/{code}`, cuerpo con `status: "CONFIRMED"`, `assignedTableId` no nulo y `reservationCode` de 12 caracteres. Guardar el código como `$CODIGO_CONFIRMADA`.
+Expected: HTTP 200 with `status: CONFIRMED` and `assignedTableId` set.
 
-## 4. Crear una reserva rechazada por capacidad
+### S2 — Create a reservation that gets REJECTED (no table available)
+
+Send multiple reservations for the same slot until all tables are exhausted, or request a `partySize` larger than the biggest table (e.g. 10).
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/reservations \
+curl -X POST http://localhost:8080/api/v1/reservations \
   -H 'Content-Type: application/json' \
-  -d '{"customerName":"Luis Pérez","customerEmail":"luis@example.com","reservationTime":"2026-12-15T19:30:00","partySize":12}'
+  -d '{
+    "customerName": "Carlos López",
+    "customerEmail": "carlos@example.com",
+    "reservationTime": "2026-08-20T20:00:00",
+    "partySize": 10
+  }'
 ```
 
-**Esperado**: `201 Created` (no es un error), `status: "REJECTED"` y `assignedTableId: null`. Guardar el código como `$CODIGO_RECHAZADA`. Ver [SC-006](./spec.md).
+Expected: HTTP 200 with `status: REJECTED` and `assignedTableId: null`.
 
-## 5. Comprobar que una mesa no se asigna dos veces en la misma franja
-
-Repetir dos veces la misma solicitud para la franja `19:30` con `partySize: 8`:
+### S3 — Invalid request returns 400
 
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/reservations \
+curl -X POST http://localhost:8080/api/v1/reservations \
   -H 'Content-Type: application/json' \
-  -d '{"customerName":"Marta Ruiz","customerEmail":"marta@example.com","reservationTime":"2026-12-15T19:30:00","partySize":8}'
-curl -s -X POST http://localhost:8080/api/v1/reservations \
-  -H 'Content-Type: application/json' \
-  -d '{"customerName":"Pablo Soto","customerEmail":"pablo@example.com","reservationTime":"2026-12-15T19:30:00","partySize":8}'
+  -d '{
+    "customerName": "",
+    "customerEmail": "not-an-email",
+    "reservationTime": null,
+    "partySize": 0
+  }'
 ```
 
-**Esperado**: la primera respuesta es `CONFIRMED` con un `assignedTableId`; la segunda es `REJECTED` sin mesa. Ningún `assignedTableId` se repite entre reservas confirmadas de esa franja (FR-009, SC-004).
+Expected: HTTP 400 `application/problem+json` with validation errors array.
 
-## 6. Consultar el estado por código
+### S3b — partySize greater than 12 returns 400
+
+FR-012: the system must reject any request whose partySize exceeds 12 as an input-validation error, without creating a reservation or evaluating table availability.
 
 ```bash
-curl -i http://localhost:8080/api/v1/reservations/$CODIGO_CONFIRMADA
-curl -i http://localhost:8080/api/v1/reservations/$CODIGO_RECHAZADA
-curl -i http://localhost:8080/api/v1/reservations/NOEXISTE00001
+curl -X POST http://localhost:8080/api/v1/reservations \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "customerName": "Marta Ruiz",
+    "customerEmail": "marta@example.com",
+    "reservationTime": "2026-08-20T20:00:00",
+    "partySize": 13
+  }'
 ```
 
-**Esperado**: las dos primeras devuelven `200 OK` con el mismo estado que en la creación (SC-002); la tercera devuelve `404` con `ProblemDetail`, título `Reserva no encontrada` y `Content-Type: application/problem+json` (FR-013).
+Expected: HTTP 400 `application/problem+json` with a validation error indicating that `partySize` must be at most 12. No reservation is created.
 
-## 7. Comprobar la validación de entrada
+### S4 — Get status of an existing reservation
+
+Use the `reservationCode` returned by S1:
 
 ```bash
-curl -i -X POST http://localhost:8080/api/v1/reservations \
-  -H 'Content-Type: application/json' \
-  -d '{"customerName":"","customerEmail":"no-es-email","reservationTime":"2020-01-01T10:00:00","partySize":0}'
+curl http://localhost:8080/api/v1/reservations/RES-20260818-A1B2C3
 ```
 
-**Esperado**: `400 Bad Request` con `ProblemDetail` y un array `errors` que identifica `customerName`, `customerEmail`, `reservationTime` y `partySize`, con mensajes en español. No se crea reserva: la respuesta no contiene código y las pruebas del servicio verifican que no hubo persistencia.
+Expected: HTTP 200 with status matching the created reservation.
 
-## Cobertura de criterios de éxito
+### S5 — Get status of a non-existing reservation returns 404
 
-| Escenario | Criterio verificado |
-|---|---|
-| 2 (tests) | SC-001 a SC-006 a nivel automatizado. |
-| 3 | SC-001, SC-003, FR-011, FR-016. |
-| 4 | SC-006, FR-007, FR-008. |
-| 5 | SC-004, FR-009, FR-010. |
-| 6 | SC-002, FR-012, FR-013. |
-| 7 | FR-002, manejo global de errores y validación en DTO. |
+```bash
+curl http://localhost:8080/api/v1/reservations/RES-NONEXISTENT
+```
 
-Para la verificación de estados y formatos de error, comparar siempre contra [contracts/reservations-api.md](./contracts/reservations-api.md).
+Expected: HTTP 404 `application/problem+json`.
+
+### S6 — Concurrency: no double booking
+
+Run the concurrency integration test:
+
+```bash
+mvn test -Dtest=ReservationConcurrencyTest
+```
+
+The test fires N simultaneous requests for the same table+slot. Expected: exactly one reservation ends with `status: CONFIRMED`; the rest are `REJECTED` or assigned to a different table.
+
+## Production Profile
+
+```bash
+# Start PostgreSQL 16 (example docker-compose not included in this feature)
+docker run -d --name bistro-postgres -e POSTGRES_DB=bistro -e POSTGRES_USER=bistro -e POSTGRES_PASSWORD=bistro -p 5432:5432 postgres:16
+
+# Run with prod profile
+mvn spring-boot:run -Dspring-boot.run.profiles=prod
+```

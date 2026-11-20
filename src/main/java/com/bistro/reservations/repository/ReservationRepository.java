@@ -1,12 +1,22 @@
 package com.bistro.reservations.repository;
 
-import com.bistro.reservations.domain.Reservation;
-import java.util.Optional;
+import com.bistro.reservations.model.Reservation;
+import com.bistro.reservations.model.ReservationStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
+import java.util.Optional;
+
+@Repository
 public interface ReservationRepository extends JpaRepository<Reservation, Long> {
 
-    Optional<Reservation> findByCode(String code);
+    boolean existsByAssignedTableIdAndReservationTimeAndStatus(
+            Long assignedTableId,
+            LocalDateTime reservationTime,
+            ReservationStatus status);
 
-    boolean existsByCode(String code);
+    Optional<Reservation> findByReservationCode(String reservationCode);
+
+    long countByStatus(ReservationStatus status);
 }

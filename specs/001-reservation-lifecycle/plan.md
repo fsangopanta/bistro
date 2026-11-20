@@ -1,118 +1,139 @@
-# Implementation Plan: Ciclo de vida de una reserva en bistro
+# Implementation Plan: Ciclo de Vida de una Reserva
 
-**Branch**: `001-reservation-lifecycle` | **Date**: 2026-11-20 | **Spec**: [spec.md](./spec.md)
+**Branch**: `001-reservation-lifecycle` | **Date**: 2026-08-18 | **Spec**: [spec.md](spec.md)
 
 **Input**: Feature specification from `/specs/001-reservation-lifecycle/spec.md`
 
-**Note**: This template is filled in by the `/speckit.plan` command; its definition describes the execution workflow.
-
 ## Summary
 
-Backend HTTP que registra solicitudes de reserva, evalúa la disponibilidad de mesas para la franja solicitada y devuelve de forma inmediata y terminal un código público con estado `CONFIRMED` (con una mesa asignada) o `REJECTED` (sin mesa), permitiendo además consultar el estado por código. Se implementa como monolito modular Java 25 / Spring Boot 4.2 con capas `controller`/`service`/`repository`, validación en DTOs, mapeo con MapStruct, errores `ProblemDetail` (RFC 7807) y bloqueo pesimista de mesas dentro de una única transacción. Las decisiones y alternativas se detallan en [research.md](./research.md).
+El sistema debe aceptar solicitudes de reserva (nombre, email, fecha/hora, comensales), evaluar disponibilidad en el mismo flujo buscando una mesa libre con capacidad suficiente para la franja solicitada, y resolver de forma inmediata y terminal: CONFIRMED (asignando mesa) o REJECTED (sin mesa). Toda reserva nace PENDING y termina en uno de esos dos estados. El cliente puede consultar el estado de su reserva por su código. Se expone como API REST Spring Boot (monolito modular), con validación Bean Validation, mapeo MapStruct, manejo global de excepciones con `@RestControllerAdvice` + `ProblemDetail` (RFC 7807), y garantía de no doble asignación de mesa por franja vía bloqueo pesimista + constraint de unicidad en BD.
 
 ## Technical Context
 
-**Language/Version**: Java 25 LTS
+**Language/Version**: Java 21 (LTS)
 
-**Primary Dependencies**: Spring Boot 4.2.0 (`spring-boot-starter-webmvc`, `spring-boot-starter-data-jpa`, `spring-boot-starter-validation`), MapStruct 1.6.3, Flyway, H2 (runtime), Testcontainers y ArchUnit (test); Maven con `annotationProcessorPaths`, sin Lombok
+**Primary Dependencies**: Spring Boot 4.1.x, `spring-boot-starter-webmvc`, `spring-boot-starter-data-jpa`, `spring-boot-starter-validation`, MapStruct + Lombok (procesador Lombok declarado antes que MapStruct), springdoc-openapi
 
-**Storage**: H2 en memoria (`MODE=PostgreSQL`) para desarrollo y pruebas rápidas; PostgreSQL vía Testcontainers para la prueba de concurrencia/CI y para producción. Esquema versionado con Flyway en `db/migration`, Hibernate `ddl-auto=validate`; mesas semilla (capacidades 2/4/8) solo en perfiles embebidos o migración de datos del entorno
+> **Stack verificado**: Al momento de implementar (2026-08-18), la última versión estable de Spring Boot publicada en Maven Central es **4.1.0**. Se implementa con `spring-boot-starter-parent` 4.1.0 y el starter `spring-boot-starter-webmvc`; ver research.md R1/R2.
 
-**Testing**: JUnit 5 + Mockito (servicio), `@WebMvcTest` + MockMvc con el advice (contrato HTTP), `@DataJpaTest` sobre H2 (consultas y restricciones), `@SpringBootTest` + Testcontainers PostgreSQL con `CountDownLatch` (doble asignación) y una clase ArchUnit pequeña para fronteras de capas
+**Storage**: H2 in-memory (dev/test, modo PGSQL) + PostgreSQL 16 + Flyway (prod)
 
-**Target Platform**: Servidor JVM, único artefacto ejecutable Spring Boot (Linux/container, JDK 25); puerto HTTP 8080 por defecto
+**Testing**: JUnit 5, Spring Boot Test, AssertJ; test de concurrencia con solicitudes simultáneas (Testcontainers como alternativa documentada)
 
-**Project Type**: web-service (API HTTP REST; no existe interfaz gráfica y los endpoints son el contrato observable)
+**Target Platform**: JVM server (REST API)
 
-**Performance Goals**: Sin objetivos numéricos acordados: la spec excluye explícitamente latencia, concurrencia y volumen. Se verifica el comportamiento funcional mediante SC-001 a SC-006 y la prueba determinista de asignación única.
+**Project Type**: Web service (monolito modular, único artefacto desplegable)
 
-**Constraints**: Sin autenticación; un único restaurante; franja definida por fecha+hora local normalizada al minuto; decisión inmediata y terminal (`CONFIRMED`/`REJECTED`); una mesa como máximo por reserva; mesas preexistentes (fuera de alcance su gestión); sin cancelación, reprogramación, lista de espera, notificaciones, pagos, menú ni pedidos; obligaciones de la constitución: capas separadas, DTOs, MapStruct, `ProblemDetail` en español, endpoints `/api/v1/`, identificadores en inglés, mensajes en español y commits `clase-NN-slug`
+**Performance Goals**: Sin SLA duro; respuesta inmediata y síncrona por solicitud (flujo único). Escala de un único restaurante.
 
-**Scale/Scope**: Un restaurante, mesas semilla de capacidades 2/4/8, una franja por fecha y hora exacta, una reserva por solicitud. Sin métricas de volumen, concurrencia objetivo ni tamaño de datos: la arquitectura monolítica y transaccional es suficiente para el alcance definido.
+**Constraints**:
+- Estructura de paquetes DENTRO de cada módulo: exactamente `controller`, `service`, `repository` y `model` (enmienda de la constitución, Principio I, versión 1.3.0).
+- `controller` → adaptadores HTTP, DTOs request/response y mappers MapStruct; `service` → lógica de negocio y orquestación; `repository` → interfaces Spring Data; `model` → entidades JPA y enums.
+- Prohibido `domain`, `application`, `api`, `infrastructure` y capas hexagonales.
+- Módulos como sub-packages (`reservations`, `tables`), cada uno con su dominio, repositorio e interfaces públicas.
+- DTOs para requests/responses; nunca exponer entidades JPA.
+- Endpoints versionados bajo `/api/v1/`.
+- Rechazo por falta de mesa = resultado exitoso (HTTP 200), no error del sistema.
+- No doble asignación de mesa en la misma franja (FR-008) garantizado por bloqueo pesimista + constraint a nivel BD.
+- Validación de entrada: `partySize` máximo 12 (FR-012); solicitudes con `partySize > 12` devuelven HTTP 400 sin crear reserva ni evaluar disponibilidad.
+
+**Scale/Scope**: Un restaurante; volumen bajo; sin autenticación.
 
 ## Constitution Check
 
-*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
+*GATE: Debe pasar antes de Phase 0. Se re-evalúa tras Phase 1.*
 
-### Verificación inicial (pre-investigación)
+| Principio constitucional | Gate | Estado |
+|---------------------------|------|--------|
+| I. Calidad del Código | SOLID + Clean Code, capas por módulo | ✅ cumplido por diseño |
+| I. Calidad del Código (enmendado, v1.3.0) | Paquetes dentro de cada módulo: exactamente `controller`, `service`, `repository` y `model`; NO usar `domain`, `application`, `api`, `infrastructure` ni capas hexagonales | ✅ cumplido por diseño (ver Project Structure) |
+| I. Calidad del Código | Excepciones globales con `@RestControllerAdvice` + `ProblemDetail` (RFC 7807) | ✅ cumplido por diseño |
+| I. Calidad del Código | Validación de entrada con Bean Validation en DTOs | ✅ cumplido por diseño |
+| II. Arquitectura | Monolito modular, único artefacto, sub-packages (`reservations`, `tables`) | ✅ cumplido por diseño |
+| II. Arquitectura | Módulos con dominio, repositorio e interfaces públicas propias | ✅ cumplido por diseño |
+| I. Convenciones de Código | Identificadores en inglés; logs/mensajes/excepciones/textos al cliente en español | ✅ cumplido por diseño |
+| I. Convenciones de Código | Endpoints bajo `/api/v1/` | ✅ cumplido por diseño |
+| I. Convenciones de Código | DTOs para requests/responses, nunca entidades JPA; mapeo con MapStruct | ✅ cumplido por diseño |
+| II. Convenciones de Repositorio | README.md con instrucciones de arranque | ✅ planificado (fuera de esta feature, en setup del proyecto) |
+| II. Convenciones de Repositorio | Commits `clase-NN-slug` | ✅ se aplica en implementación |
 
-| Principio | Verificación previa | Estado inicial |
-|---|---|---|
-| I. Calidad y separación por capas | Controlador HTTP, servicio de negocio y repositorio de datos separados | PASS (pendiente de diseño) |
-| II. Errores y validación | DTO con Bean Validation; `@RestControllerAdvice` + `ProblemDetail` en español; entidades sin validación de entrada | PASS (pendiente de diseño) |
-| III. Arquitectura modular monolítica | Paquetes `reservations`, `tables`, `notifications`; acceso entre módulos por interfaces públicas. Notificaciones excluidas por spec | REVISAR en Phase 1 |
-| IV. Convenciones de código e interfaces | Inglés en identificadores, español en mensajes, `/api/v1/`, DTOs, MapStruct, entidades confinadas | PASS (pendiente de diseño) |
-| V. Convenciones de repositorio | Commits `clase-NN-slug` y `README.md` de arranque | PASS (pendiente de diseño) |
-| Stack | Java, Spring MVC, Spring Data JPA, Bean Validation y MapStruct | PASS |
+**Evaluación de gates**: Sin violaciones. No se requiere Complexity Tracking.
 
-### Re-evaluación post-diseño
+**Nota de gobernanza (enmienda)**: La constitución fue enmendada dos veces (paquetes `controller`/`service`/`repository` y luego incorporando `model`), quedando en **1.3.0**. El cumplimiento se evalúa contra el texto vigente: dentro de cada módulo solo existen `controller`, `service`, `repository` y `model` (ver Project Structure).
 
-| Principio | Evidencia en el diseño | Estado |
-|---|---|---|
-| I. Capas SOLID | `ReservationController` solo HTTP; `ReservationApplicationService`/`ReservationQueryService` contienen la decisión; `ReservationRepository` y repositorios de `tables` encapsulan JPA; `TableAvailabilityPort` abstrae la disponibilidad. Pruebas separadas por capa | PASS |
-| II. Errores y validación | `@Valid` + `@NotBlank`/`@Email`/`@Future`/`@Min(1)` únicamente en `CreateReservationRequest`; `GlobalExceptionHandler` global con `ProblemDetail` (400/404/500), `errors` por campo en español y type URIs estables; las guardas de la entidad son invariantes de estado, no validación de entrada | PASS |
-| III. Monolito modular | Un único artefacto Spring Boot; `reservations` y `tables` con dominio, repositorio e interfaces públicas; `tables.publicapi.TableAvailabilityPort` es el único acceso desde `reservations`, usando tipos JDK y `AvailableTable` (nunca entidades JPA). `notifications` se omite por alcance con desviación justificada y enmienda propuesta en [Complexity Tracking](#complexity-tracking) | PASS (desviación documentada) |
-| IV. Convenciones | Identificadores en inglés, mensajes/logs/excepciones en español; rutas `/api/v1/`; DTOs de request/response; MapStruct; entidades JPA no salen de su módulo; `reservationCode` y estados como cadenas en el contrato | PASS |
-| V. Repositorio | `README.md` con arranque y pruebas se entrega con la implementación; la guía [quickstart.md](./quickstart.md) incluye los comandos; los commits deben usar `clase-NN-slug` | PASS |
-| Stack y dependencias | Java 25, Spring Boot 4.2 (MVC/JPA/Validation), MapStruct 1.6.3, según [research.md](./research.md) | PASS |
-
-**Resultado del gate**: todos los principios cumplidos. La única desviación (módulo `notifications` no creado) está justificada por el alcance de la spec y acompañada de una propuesta de enmienda; no hay violaciones sin justificar.
+*Re-evaluación tras Phase 1 (post-diseño)*: los gates se mantienen cumplidos. La estructura de paquetes del plan (ver Project Structure) respeta el mandato: entidades y enums en `model`, DTOs y mappers en `controller`, interfaces Spring Data en `repository`, lógica en `service`. La decisión R3 (advice propio + ProblemDetail) y R4 (bloqueo pesimista + constraint único) respetan los principios I y II; no introducen complejidad injustificada.
 
 ## Project Structure
 
-### Documentation (this feature)
+### Documentación (esta feature)
 
 ```text
 specs/001-reservation-lifecycle/
-├── plan.md              # This file (/speckit.plan command output)
-├── research.md          # Phase 0 output (/speckit.plan command)
-├── data-model.md        # Phase 1 output (/speckit.plan command)
-├── quickstart.md        # Phase 1 output (/speckit.plan command)
-├── contracts/           # Phase 1 output (/speckit.plan command)
-│   ├── reservations-api.md
-│   └── openapi.yaml
-└── tasks.md             # Phase 2 output (/speckit.tasks command - NOT created by /speckit.plan)
+├── plan.md              # Este archivo
+├── research.md          # Phase 0
+├── data-model.md        # Phase 1
+├── quickstart.md        # Phase 1
+├── contracts/           # Phase 1
+└── tasks.md             # Phase 2 (no se crea en /speckit.plan)
 ```
 
-### Source Code (repository root)
+### Código fuente (raíz del repositorio)
 
 ```text
 pom.xml
-mvnw
-src/main/java/com/bistro/
-├── BistroApplication.java
-├── reservations/
-│   ├── controller/       ReservationController, GlobalExceptionHandler
-│   ├── dto/              CreateReservationRequest, ReservationResponse, FieldErrorResponse
-│   ├── mapper/           ReservationMapper (MapStruct)
-│   ├── service/          ReservationApplicationService, ReservationQueryService,
-│   │                     CreateReservationCommand, ReservationSummary
-│   ├── domain/           Reservation, ReservationStatus, ReservationCodeGenerator,
-│   │                     ReservationNotFoundException
-│   └── repository/       ReservationRepository (Spring Data JPA)
-├── tables/
-│   ├── publicapi/        TableAvailabilityPort, AvailableTable
-│   ├── service/          TableAvailabilityService
-│   ├── domain/           RestaurantTable, TableOccupancy
-│   └── repository/       RestaurantTableRepository, TableOccupancyRepository
-└── notifications/        NO CREAR en esta feature (ver Complexity Tracking)
-src/main/resources/
-├── application.yml
-├── data.sql              # mesas semilla, solo spring.sql.init.mode=embedded
-└── db/migration/V1__init.sql
-src/test/java/com/bistro/
-├── reservations/         servicios, WebMvcTest, ArchUnit
-├── tables/               repositorios (@DataJpaTest)
-└── integration/          Testcontainers + carrera por la misma mesa
-README.md
+src/
+├── main/
+│   ├── java/com/bistro/
+│   │   ├── BistroApplication.java
+│   │   ├── reservations/
+│   │   │   ├── controller/
+│   │   │   │   ├── ReservationController.java
+│   │   │   │   ├── ReservationRequest.java            # DTO de entrada (+ Bean Validation)
+│   │   │   │   ├── ReservationResponse.java           # DTO de salida (creación)
+│   │   │   │   ├── ReservationStatusResponse.java     # DTO de salida (consulta de estado)
+│   │   │   │   └── ReservationMapper.java             # MapStruct entity ↔ DTO
+│   │   │   ├── service/
+│   │   │   │   ├── ReservationService.java            # orquesta disponibilidad + creación
+│   │   │   │   └── ReservationNotFoundException.java  # 404 en consulta de estado
+│   │   │   ├── repository/
+│   │   │   │   └── ReservationRepository.java         # interfaz Spring Data
+│   │   │   └── model/
+│   │   │       ├── Reservation.java                   # entidad JPA
+│   │   │       └── ReservationStatus.java             # enum PENDING/CONFIRMED/REJECTED
+│   │   ├── tables/
+│   │   │   ├── service/
+│   │   │   │   └── TableService.java                  # interfaz pública del módulo para reservas
+│   │   │   ├── repository/
+│   │   │   │   └── TableRepository.java               # queries de capacidad + lock pesimista
+│   │   │   └── model/
+│   │   │       └── Table.java                         # entidad JPA
+│   │   ├── shared/
+│   │   │   ├── exception/
+│   │   │   │   ├── GlobalExceptionHandler.java        # @RestControllerAdvice → ProblemDetail
+│   │   │   │   └── ProblemDetailConfig.java
+│   │   │   └── config/
+│   │   │       └── OpenApiConfig.java                 # título/descripción de la API
+│   └── resources/
+│       ├── application.yml
+│       ├── db/migration/                              # Flyway
+│       └── data.sql                                    # seed de mesas (dev)
+└── test/
+    └── java/com/bistro/
+        ├── reservations/
+        │   ├── service/ReservationServiceTest.java
+        │   ├── service/ReservationConcurrencyTest.java
+        │   └── controller/ReservationControllerTest.java
+        └── BistroApplicationTest.java
 ```
 
-**Structure Decision**: Proyecto único de tipo web-service con paquetes por módulo de dominio, según la constitución. No se propone frontend ni aplicación móvil. El `RestControllerAdvice` global se ubica temporalmente en la capa REST de `reservations`, único módulo con endpoints; se extraería a un paquete técnico compartido solo si aparece un segundo módulo HTTP. El detalle de entidades, índices y restricciones está en [data-model.md](./data-model.md).
+**Structure Decision**: Monolito modular según la Constitución (enmendada, v1.3.0): un único módulo de build **Maven** (`pom.xml`, Java 21, Spring Boot 4.1.0) con sub-packages de dominio (`reservations`, `tables`) y un paquete transversal `shared` (cross-cutting, no es un módulo de dominio) para excepciones/config. Dentro de cada módulo SOLO existen `controller`, `service`, `repository` y `model`:
+- Entidades JPA y enums → `model`.
+- DTOs, mappers MapStruct y controladores → `controller`.
+- Interfaces Spring Data → `repository`.
+- Lógica de negocio → `service`.
+
+El módulo `tables` en esta feature es solo de consulta (capacidad + lock pesimista) y expone su `TableService` como interfaz pública para el módulo `reservations`; su gestión (CRUD) se asigna a otra feature. La concurrencia de asignación usa bloqueo pesimista sobre la mesa + constraint único como backstop (research.md R4). Paquete raíz `com.bistro`.
 
 ## Complexity Tracking
 
-| Violation | Why Needed | Simpler Alternative Rejected Because |
-|---|---|---|
-| Módulo `notifications` no se crea en esta feature (Principio III) | La spec excluye explícitamente el envío de notificaciones; no existe ningún evento ni requisito que justifique dominio, repositorio ni interfaz pública propios | Crear un `NotificationPort` vacío sería código especulativo y no verificable; implementar notificaciones reales excede el alcance acordado |
-
-**Propuesta de enmienda (MINOR,Principio III)**: precisar que los módulos obligatorios son `reservations` y `tables`, y que `notifications` (o cualquier módulo futuro) se crea únicamente cuando exista un requisito que lo justifique, debiendo cumplir entonces la misma regla de dominio, repositorio e interfaz pública. **Plan de migración**: ninguno, porque no existe código previo que migrar. Requiere aprobación del equipo según la gobernanza de la constitución.
+> No aplica: sin violaciones constitucionales (ver Constitution Check).
