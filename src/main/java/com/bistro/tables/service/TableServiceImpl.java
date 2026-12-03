@@ -26,4 +26,16 @@ public class TableServiceImpl implements TableService {
     public Optional<Table> lockTable(Long tableId) {
         return tableRepository.findByIdForUpdate(tableId);
     }
+
+    @Transactional
+    @Override
+    public Optional<Table> assignTableFor(int partySize) {
+        for (Table candidateTable : findCandidateTables(partySize)) {
+            Optional<Table> locked = lockTable(candidateTable.getId());
+            if (locked.isPresent()) {
+                return locked;
+            }
+        }
+        return Optional.empty();
+    }
 }

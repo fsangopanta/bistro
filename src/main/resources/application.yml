@@ -21,6 +21,7 @@ spring:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
     consumer:
+      group-id: bistro-group
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
       properties:
@@ -44,7 +45,7 @@ spring:
     properties:
       hibernate:
         format_sql: true
-    show-sql: true
+    show-sql: false
     defer-datasource-initialization: true
 
   sql:
@@ -65,8 +66,8 @@ server:
 
 logging:
   level:
-    com.bistro: DEBUG
-    org.springframework.web: DEBUG
+    com.bistro: INFO
+    org.springframework.web: INFO
 
 ---
 spring:

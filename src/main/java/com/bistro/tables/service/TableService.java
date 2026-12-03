@@ -11,4 +11,6 @@ public interface TableService {
 
     @Transactional
     Optional<Table> lockTable(Long tableId);
+
+    Optional<Table> assignTableFor(int partySize);
 }

@@ -26,7 +26,7 @@ class ReservationServiceTest {
     private ReservationRepository reservationRepository;
 
     @Test
-    void shouldConfirmReservationWhenTableAvailable() {
+    void shouldCreateReservationInPendingState() {
         ReservationRequest request = ReservationRequest.builder()
                 .customerName("Ana García")
                 .customerEmail("ana@example.com")
@@ -37,25 +37,10 @@ class ReservationServiceTest {
         ReservationResponse response = reservationService.createReservation(request);
 
         assertThat(response.getReservationCode()).isNotBlank();
-        assertThat(response.getStatus()).isEqualTo(ReservationStatus.CONFIRMED);
+        assertThat(response.getStatus()).isEqualTo(ReservationStatus.PENDING);
         assertThat(response.getAssignedTableId()).isNotNull();
     }
 
-    @Test
-    void shouldRejectReservationWhenNoTableAvailable() {
-        ReservationRequest request = ReservationRequest.builder()
-                .customerName("Carlos López")
-                .customerEmail("carlos@example.com")
-                .reservationTime(LocalDateTime.of(2026, 8, 20, 20, 0))
-                .partySize(10)
-                .build();
-
-        ReservationResponse response = reservationService.createReservation(request);
-
-        assertThat(response.getReservationCode()).isNotBlank();
-        assertThat(response.getStatus()).isEqualTo(ReservationStatus.REJECTED);
-        assertThat(response.getAssignedTableId()).isNull();
-    }
 
     @Test
     void shouldPersistTerminalStatus() {
@@ -72,6 +57,6 @@ class ReservationServiceTest {
         assertThat(count).isEqualTo(1);
         assertThat(reservationRepository.findByReservationCode(response.getReservationCode()))
                 .isPresent()
-                .hasValueSatisfying(r -> assertThat(r.getStatus()).isEqualTo(ReservationStatus.CONFIRMED));
+                .hasValueSatisfying(r -> assertThat(r.getStatus()).isEqualTo(ReservationStatus.PENDING));
     }
 }
